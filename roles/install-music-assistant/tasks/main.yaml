@@ -1,0 +1,15 @@
+- name: Copy music-assistant systemd service
+  synchronize:
+    src: ./etc/containers/systemd/music-assistant.container
+    dest: /etc/containers/systemd/music-assistant.container
+    rsync_opts:
+    - "--chown=root:root"
+  become: yes
+
+
+- name: Start and enable service
+  systemd:
+    name: music-assistant.service
+    enabled: true
+    state: started
+  become: true

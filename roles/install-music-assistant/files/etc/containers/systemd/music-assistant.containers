@@ -1,0 +1,25 @@
+[Unit]
+Description=Music Assistant Server
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=ghcr.io/music-assistant/server:latest
+ContainerName=music-assistant-server
+AutoUpdate=registry
+
+# Host networking is required for multicast speaker discovery (AirPlay, Cast, Sonos)
+Network=host
+
+# Persistent data and optional local music library (add :Z if using SELinux)
+Volume=/opt/music-assistant:/data
+Volume=/mnt/multimedia/Music:/media:ro
+
+Environment=LOG_LEVEL=info
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target

@@ -32,6 +32,7 @@
   - jellyfin.ocplab.com
   - ocplab.com
   - homeassistant.ocplab.com
+  - music-assistant.ocplab.com
 
 - name: Start and enable haproxy service
   systemd:

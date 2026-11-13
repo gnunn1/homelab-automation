@@ -2,3 +2,4 @@
 /etc/ssl/cockpit.ocplab.com/cockpit.ocplab.com.pem
 /etc/ssl/jellyfin.ocplab.com/jellyfin.ocplab.com.pem
 /etc/ssl/homeassistant.ocplab.com/homeassistant.ocplab.com.pem
+/etc/ssl/music-assistant.ocplab.com/music-assistant.ocplab.com.pem
