@@ -1,0 +1,115 @@
+lldap_base_dn: "dc=ocplab,dc=com"
+
+# LLDAP's built-in administrator, used by this role to bind over LDAP and to
+# authenticate to the GraphQL API. Renamed away from LLDAP's "admin" default
+# via LLDAP_LDAP_USER_DN in the quadlet so it does not collide with the human
+# "admin" account migrated from glauth, which this role creates normally.
+#
+# LLDAP only reads LLDAP_LDAP_USER_DN when it first creates the account. On a
+# server that has already started once as "admin", changing it renames
+# nothing: recreate the lldap-db volume, or rename the user in the web UI.
+lldap_admin_username: lldap_service_admin
+
+# Endpoints used by tasks/bootstrap-directory.yaml. LDAP is published on the
+# standard port 389 for external clients; the admin API is loopback only.
+#
+# Groups, users and passwords are managed over LDAP. Group membership is not:
+# LLDAP's LDAP modify handler accepts only a Replace of userPassword and
+# returns UnwillingToPerform for everything else, so memberships go through
+# the GraphQL API at lldap_url instead.
+lldap_ldap_uri: "ldap://127.0.0.1:389"
+lldap_url: "http://127.0.0.1:17170"
+lldap_bind_dn: "uid={{ lldap_admin_username }},ou=people,{{ lldap_base_dn }}"
+
+# ---------------------------------------------------------------------------
+# Groups and users below are migrated from the glauth directory defined in
+# roles/install-glauth/templates/config.cfg.
+#
+# glauth's numeric uidnumber/gidnumber values are NOT carried over: LLDAP
+# allocates its own IDs. Anything that depends on the old POSIX numbers
+# (5002-5009 for users, 5502-5559 for groups) will need revisiting.
+# ---------------------------------------------------------------------------
+
+lldap_groups:
+  - svcaccts                 # 5502 - service accounts
+  - cluster-admins           # 5552 - Cluster Administrators
+  - developers               # 5553 - Developers
+  - product-catalog-admins   # 5554
+  - product-catalog-users    # 5555
+  - rollouts-demo-admins     # 5556
+  - rollouts-demo-users      # 5557
+  - petclinic-admins         # 5558
+  - petclinic-users          # 5559
+
+lldap_users:
+  - id: openshift
+    # glauth defined no mail for this user; following the pattern of the others
+    email: "gnunn+openshift@redhat.com"
+    password: "{{ openshift_password }}"
+    groups:
+      - cluster-admins
+
+  # The human admin account from glauth. LLDAP's own built-in administrator is
+  # renamed to lldap_admin_username above, so this name is free and the
+  # account keeps the password it had under glauth.
+  - id: admin
+    email: "gnunn+admin@redhat.com"
+    password: "{{ admin_password }}"
+    groups:
+      - cluster-admins
+      # Built-in LLDAP group, not in lldap_groups below; it already exists on
+      # the server and grants admin rights in the web UI.
+      - lldap_admin
+
+  - id: user1
+    email: "gnunn+user1@redhat.com"
+    password: "{{ user_password }}"
+    groups:
+      - developers
+      - product-catalog-admins
+
+  - id: user2
+    email: "gnunn+user2@redhat.com"
+    password: "{{ user_password }}"
+    groups:
+      - developers
+      - product-catalog-users
+
+  - id: user3
+    email: "gnunn+user3@redhat.com"
+    password: "{{ user_password }}"
+    groups:
+      - developers
+
+  - id: user4
+    email: "gnunn+user4@redhat.com"
+    password: "{{ user_password }}"
+    groups:
+      - developers
+      - rollouts-demo-admins
+
+  - id: user5
+    email: "gnunn+user5@redhat.com"
+    password: "{{ user_password }}"
+    groups:
+      - developers
+
+  - id: petclinic
+    email: "gnunn+petclinic@redhat.com"
+    password: "{{ user_password }}"
+    groups:
+      - developers
+      - petclinic-admins
+
+  # Not from glauth. Bind account for Keycloak's LDAP user federation, which
+  # cannot bind anonymously: LLDAP answers an empty bind DN with
+  # InappropriateAuthentication, "Anonymous bind not allowed".
+  #
+  # lldap_strict_readonly is a built-in LLDAP group, so it is not in
+  # lldap_groups above. It grants directory read access without the full
+  # web UI administration rights that binding as lldap_admin_username would.
+  - id: keycloak
+    email: "gnunn+keycloak@redhat.com"
+    password: "{{ keycloak_ldap_bind_password }}"
+    groups:
+      - lldap_strict_readonly

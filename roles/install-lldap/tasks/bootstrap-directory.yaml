@@ -1,0 +1,173 @@
+# Provisions the groups, users and group memberships defined in defaults/main.yaml.
+#
+# Groups, users and passwords go over LDAP. Group membership cannot: LLDAP's
+# modify handler only accepts a Replace of userPassword and answers
+# UnwillingToPerform for member/uniqueMember/memberOf, and its create handler
+# ignores attributes on groups entirely. Those use the GraphQL API instead.
+#
+# LLDAP accepts either "cn=" or "uid=" as the RDN on create, but its searches
+# return users as uid=...,ou=people and groups as cn=...,ou=groups. The DNs
+# below match the search form so ldap_entry's existence check lines up with
+# what it creates.
+
+- name: Install the python-ldap dependency for the LDAP modules
+  ansible.builtin.package:
+    name: python-ldap
+    state: present
+  become: true
+
+- name: Wait for the LLDAP LDAP and API ports to accept connections
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ item }}"
+    timeout: 120
+  loop:
+    - 389
+    - 17170
+
+# Most loops below iterate over user dicts. Strip the passwords first so a
+# failed task cannot print them in its result.
+- name: Build a password-free view of the managed LLDAP users
+  ansible.builtin.set_fact:
+    lldap_users_public: >-
+      {{ lldap_users
+         | map('dict2items')
+         | map('rejectattr', 'key', 'eq', 'password')
+         | map('items2dict')
+         | list }}
+
+# --- Groups, users and passwords over LDAP ---------------------------------
+
+- name: Provision LLDAP groups, users and passwords
+  module_defaults:
+    community.general.ldap_entry:
+      server_uri: "{{ lldap_ldap_uri }}"
+      bind_dn: "{{ lldap_bind_dn }}"
+      bind_pw: "{{ lldap_ldap_user_pass }}"
+      # Our DNs are already exact; skip the extra per-entry lookup the
+      # default "auto" setting makes searching for an X-ORDERED variant.
+      xorder_discovery: disable
+    community.general.ldap_passwd:
+      server_uri: "{{ lldap_ldap_uri }}"
+      bind_dn: "{{ lldap_bind_dn }}"
+      bind_pw: "{{ lldap_ldap_user_pass }}"
+      # Our DNs are already exact; skip the extra per-entry lookup the
+      # default "auto" setting makes searching for an X-ORDERED variant.
+      xorder_discovery: disable
+  block:
+    - name: Create LLDAP groups
+      community.general.ldap_entry:
+        dn: "cn={{ item }},ou=groups,{{ lldap_base_dn }}"
+        # LLDAP ignores objectClass on create; it is required by the module.
+        objectClass:
+          - groupOfUniqueNames
+        state: present
+      loop: "{{ lldap_groups }}"
+
+    - name: Create LLDAP users
+      community.general.ldap_entry:
+        dn: "uid={{ item.id }},ou=people,{{ lldap_base_dn }}"
+        objectClass:
+          - inetOrgPerson
+        attributes:
+          cn: "{{ item.id }}"
+          mail: "{{ item.email }}"
+        state: present
+      # The built-in admin is created by LLDAP itself on first startup, so it
+      # is excluded rather than relying on ldap_entry to no-op: it carries no
+      # email key, and Ansible templates task args before the module runs.
+      loop: >-
+        {{ lldap_users_public | rejectattr('id', 'eq', lldap_admin_username) | list }}
+      loop_control:
+        label: "{{ item.id }}"
+
+    # Idempotent: the module first tries to bind as the user with the desired
+    # password and reports no change when that already succeeds.
+    - name: Set LLDAP user passwords
+      community.general.ldap_passwd:
+        dn: "uid={{ item.id }},ou=people,{{ lldap_base_dn }}"
+        passwd: "{{ item.password }}"
+      loop: "{{ lldap_users }}"
+      loop_control:
+        label: "{{ item.id }}"
+      when: item.manage_password | default(true)
+      no_log: true
+
+# --- Group membership over GraphQL -----------------------------------------
+#
+# GraphQL reports application errors as HTTP 200 with an "errors" key, so the
+# calls below assert on that rather than relying on the status code.
+
+- name: Authenticate to the LLDAP API
+  ansible.builtin.uri:
+    url: "{{ lldap_url }}/auth/simple/login"
+    method: POST
+    body_format: json
+    body:
+      username: "{{ lldap_admin_username }}"
+      password: "{{ lldap_ldap_user_pass }}"
+  register: lldap_login
+  no_log: true
+
+- name: Build the LLDAP API request headers
+  ansible.builtin.set_fact:
+    lldap_api_headers:
+      Authorization: "Bearer {{ lldap_login.json.token }}"
+      Content-Type: application/json
+  no_log: true
+
+- name: Fetch LLDAP groups to resolve their IDs
+  ansible.builtin.uri:
+    url: "{{ lldap_url }}/api/graphql"
+    method: POST
+    headers: "{{ lldap_api_headers }}"
+    body_format: json
+    body:
+      query: "query { groups { id displayName } }"
+  register: lldap_group_query
+  failed_when: "'errors' in lldap_group_query.json"
+
+- name: Map LLDAP group names to their IDs
+  ansible.builtin.set_fact:
+    lldap_group_ids: >-
+      {{ lldap_group_query.json.data.groups
+         | items2dict(key_name='displayName', value_name='id') }}
+
+- name: Fetch LLDAP users with their current group memberships
+  ansible.builtin.uri:
+    url: "{{ lldap_url }}/api/graphql"
+    method: POST
+    headers: "{{ lldap_api_headers }}"
+    body_format: json
+    body:
+      query: "query { users { id groups { displayName } } }"
+  register: lldap_membership_query
+  failed_when: "'errors' in lldap_membership_query.json"
+
+- name: Map LLDAP users to the groups they already belong to
+  ansible.builtin.set_fact:
+    lldap_current_memberships: >-
+      {{ lldap_membership_query.json.data.users
+         | items2dict(key_name='id', value_name='groups') }}
+
+- name: Add LLDAP users to their groups
+  ansible.builtin.uri:
+    url: "{{ lldap_url }}/api/graphql"
+    method: POST
+    headers: "{{ lldap_api_headers }}"
+    body_format: json
+    body:
+      query: >-
+        mutation AddUserToGroup($userId: String!, $groupId: Int!) {
+          addUserToGroup(userId: $userId, groupId: $groupId) { ok }
+        }
+      variables:
+        userId: "{{ item.0.id }}"
+        groupId: "{{ lldap_group_ids[item.1] }}"
+  register: lldap_membership_add
+  failed_when: "'errors' in lldap_membership_add.json"
+  loop: "{{ lldap_users_public | subelements('groups') }}"
+  loop_control:
+    label: "{{ item.0.id }} -> {{ item.1 }}"
+  when: >-
+    item.1 not in (lldap_current_memberships[item.0.id] | map(attribute='displayName') | list)

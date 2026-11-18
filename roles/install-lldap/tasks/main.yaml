@@ -1,0 +1,166 @@
+- name: Create lldap-key-seed Podman secret
+  containers.podman.podman_secret:
+    name: lldap-key-seed
+    data: "{{ lldap_key_seed }}"
+    state: present
+  become: true
+
+- name: Create lldap-jwt-secret Podman secret
+  containers.podman.podman_secret:
+    name: lldap-jwt-secret
+    data: "{{ lldap_jwt_secret }}"
+    state: present
+  become: true
+
+- name: Create lldap-ldap-user-pass Podman secret
+  containers.podman.podman_secret:
+    name: lldap-ldap-user-pass
+    data: "{{ lldap_ldap_user_pass }}"
+    state: present
+  become: true
+
+- name: Create lldap-db.volume Quadlet unit file
+  containers.podman.podman_volume:
+    name: lldap-db
+    state: quadlet
+    quadlet_dir: /etc/containers/systemd
+  become: true
+
+- name: Create lldap-frontend.network Quadlet unit file
+  containers.podman.podman_network:
+    name: lldap-frontend
+    state: quadlet
+    quadlet_dir: /etc/containers/systemd
+  become: true
+
+- name: Create lldap-backend.network Quadlet unit file
+  containers.podman.podman_network:
+    name: lldap-backend
+    state: quadlet
+    quadlet_dir: /etc/containers/systemd
+  become: true
+
+- name: Create lldap Quadlet unit file
+  containers.podman.podman_container:
+    name: lldap
+    state: quadlet
+    image: docker.io/lldap/lldap:stable-debian
+    quadlet_dir: /etc/containers/systemd
+    restart_policy: on-failure
+
+    # using multiple networks for traefik and db, not essential
+    network:
+      - lldap-frontend.network
+      - lldap-backend.network
+
+    # LDAP is published on the standard port for external clients. The mapping
+    # is host 389 -> container 3890: LLDAP keeps its default internal port
+    # because the process runs as UID 1000 and binding 389 inside the container
+    # would need CAP_NET_BIND_SERVICE. Rootful podman binds host 389 fine.
+    #
+    # 17170 serves the web UI and the GraphQL API that bootstrap-directory.yaml
+    # uses. It is published on all interfaces, so the UI is reachable on the LAN.
+    publish:
+      - "389:3890"
+      - "17170:17170"
+
+    env:
+      UID: "1000"
+      GID: "1000"
+      LLDAP_LDAP_BASE_DN: "dc=ocplab,dc=com"
+      LLDAP_DATABASE_URL: "postgres://lldapuser:lldappass@lldap-db/lldap"
+      # Built-in administrator. Named away from LLDAP's "admin" default so it
+      # does not collide with the human admin account migrated from glauth.
+      # Only read when the account is first created; see defaults/main.yaml.
+      LLDAP_LDAP_USER_DN: "lldap_service_admin"
+      LLDAP_LDAP_USER_EMAIL: "admin@ocplab.com"
+      # set secrets in files, see below for environment variable method
+      LLDAP_KEY_SEED_FILE: "/run/secrets/lldap-key-seed"
+      LLDAP_JWT_SECRET_FILE: "/run/secrets/lldap-jwt-secret"
+      LLDAP_LDAP_USER_PASS_FILE: "/run/secrets/lldap-ldap-user-pass"
+
+    # file based secrets
+    secrets:
+      - "lldap-jwt-secret,type=mount,uid=1000"
+      - "lldap-key-seed,type=mount,uid=1000"
+      - "lldap-ldap-user-pass,type=mount,uid=1000"
+
+    # health check
+    healthcheck: /app/lldap healthcheck
+    healthcheck_interval: 30s
+    healthcheck_retries: 3
+    healthcheck_start_period: 15s
+    healthcheck_timeout: 30s
+
+    quadlet_options:
+      # plain key=value entries are appended to the generated [Container] section
+      - AutoUpdate=registry
+      - |
+        [Unit]
+        Description=LLDAP container
+        Documentation=https://github.com/lldap/lldap
+        Requires=lldap-db.service
+        After=lldap-db.service
+      - |
+        [Install]
+        WantedBy=default.target
+  become: true
+
+- name: Create lldap-db Quadlet unit file
+  containers.podman.podman_container:
+    name: lldap-db
+    state: quadlet
+    image: docker.io/postgres:17
+    quadlet_dir: /etc/containers/systemd
+    restart_policy: on-failure
+
+    # this is optional to keep db/web services separate
+    network:
+      - lldap-backend.network
+
+    env:
+      POSTGRES_DB: lldap
+      POSTGRES_USER: lldapuser
+      POSTGRES_PASSWORD: lldappass
+
+    volume:
+      - "lldap-db.volume:/var/lib/postgresql/data:Z"
+
+    # health check
+    healthcheck: pg_isready -U lldapuser -d lldap
+    healthcheck_interval: 5s
+    healthcheck_retries: 3
+    healthcheck_start_period: 15s
+    healthcheck_timeout: 30s
+
+    quadlet_options:
+      - AutoUpdate=registry
+      - |
+        [Unit]
+        Description=LLDAP-DB container
+        Documentation=https://hub.docker.com/_/postgres
+        # likely only needed for Podman < 5.3 (see containers/podman#22197 and #24637)
+        After=podman-user-wait-network-online.service
+      - |
+        [Install]
+        WantedBy=default.target
+  become: true
+
+- name: Reload systemd to generate units from the new Quadlet files
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  become: true
+
+# Quadlet units are generated, so they are started but never `systemctl enable`d;
+# the [Install] WantedBy=default.target above is what makes them come up on boot.
+- name: Start the LLDAP services
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+  loop:
+    - lldap-db.service
+    - lldap.service
+  become: true
+
+- name: Provision LLDAP groups, users and group memberships
+  ansible.builtin.include_tasks: bootstrap-directory.yaml

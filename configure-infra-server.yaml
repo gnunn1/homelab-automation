@@ -16,6 +16,7 @@
     # - {role: install-pi-hole}
     - {role: install-haproxy}
     # - {role: install-glauth}
+    - {role: install-lldap}
     # - {role: mprahl.lets-encrypt-route-53, ler53_cert_common_name: sso.ocplab.com, become: yes}
     # - {role: mprahl.lets-encrypt-route-53, ler53_cert_common_name: uptime.ocplab.com, become: yes}
     # - {role: mprahl.lets-encrypt-route-53, ler53_cert_common_name: ocplab.com, become: yes}
