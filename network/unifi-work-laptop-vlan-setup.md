@@ -4,9 +4,11 @@ This setup puts a laptop on its own VLAN and uses UniFi's **zone-based firewall*
 (ZBF) to:
 
 - permit the laptop to initiate **TCP** connections to the Default network on
-  ports **80, 443, and 22**,
+  ports **80, 443, 22, and 6443** (6443 is the OpenShift API for the `home` and
+  `hub` clusters),
 - permit **ICMP** (ping) from the laptop to the Default network,
 - block Default-network devices from initiating connections **to** the laptop,
+  with one narrow exception for the OIDC callback on port **8080**,
 - leave internet access working.
 
 ## Requirements
@@ -75,12 +77,12 @@ The protocol field takes one protocol, so TCP-with-ports and ICMP are two
 separate policies. Create both from **Create Policy** (in Zones, or
 Settings → Policy Table).
 
-1. **Allow Work → Default (web and SSH):**
+1. **Allow Work → Default (web, SSH, and OpenShift API):**
    - **Action:** Allow
    - **Source zone:** Work — **Source:** Work Laptop network
    - **Destination zone:** Internal — **Destination:** Default network
    - **Protocol:** TCP
-   - **Destination ports:** `80, 443, 22`
+   - **Destination ports:** `80, 443, 22, 6443`
    - **Auto Allow Return Traffic:** enabled
 2. **Allow Work → Default (ICMP):**
    - Same source and destination as above
@@ -90,20 +92,79 @@ Settings → Policy Table).
 Both are allow policies above a built-in block, so their order relative to each
 other does not matter. Keep them above any manual block policy you add later.
 
-## 5. Check the zone matrix
+Port **6443** is what `oc login https://api.home.ocplab.com:6443` and
+`https://api.hub.ocplab.com:6443` talk to. Both names, along with
+`sso.ocplab.com`, resolve to the HAProxy front end at **192.168.1.2** on the
+Default network, so this one policy covers both clusters and Keycloak. Without
+6443 the login fails before the browser is ever opened.
+
+## 5. Allow the OIDC callback to the laptop
+
+`~/.local/bin/ocl` logs in with the OIDC exec plugin:
+
+```
+oc login "https://api.${CLUSTER}.ocplab.com:6443" --exec-plugin=oc-oidc \
+    --issuer-url=https://sso.ocplab.com/realms/ocplab \
+    --client-id=oc-cli \
+    --extra-scopes=email,groups,profile --callback-port=8080 --auto-open-browser
+```
+
+`--callback-port=8080` makes the plugin start a short-lived HTTP listener on
+port **8080** on the laptop and register a redirect URI pointing at it. The
+authorization code comes back to that listener to complete the login.
+
+In the default flow that redirect is delivered by the browser `--auto-open-browser`
+launched **on the laptop itself**, so it stays on loopback and no firewall
+policy is involved. Add the policy below if the callback actually crosses the
+network — the plugin bound to `0.0.0.0` rather than loopback, the browser step
+done from another machine, or the Keycloak client registered with the laptop's
+VLAN address instead of `localhost`. It is harmless to have in place either
+way.
+
+**Allow OpenShift → Work (OIDC callback):**
+
+- **Action:** Allow
+- **Source zone:** Internal — **Source:** `192.168.1.2` (IP address), the
+  HAProxy front end for `home`, `hub`, and `sso`
+- **Destination zone:** Work — **Destination:** Work Laptop network
+- **Protocol:** TCP
+- **Destination ports:** `8080`
+- **Auto Allow Return Traffic:** enabled
+
+This policy must sit **above** the built-in Internal → Work block, which is
+what otherwise stops the Default network from reaching the laptop at all.
+
+Two things to keep in mind:
+
+- This is a deliberate hole in the laptop's isolation. Scoping the source to
+  the single host `192.168.1.2` rather than the whole Default network keeps it
+  as small as possible; if you later move the clusters off HAProxy, widen the
+  source to just those node addresses, not to the Default network.
+- The laptop's own firewall still applies. On Fedora, `firewalld` blocks 8080
+  inbound by default. Open it only on the work zone's interface, and only if
+  you need the cross-network callback:
+
+  ```
+  sudo firewall-cmd --add-port=8080/tcp   # not --permanent; login-time only
+  ```
+
+## 6. Check the zone matrix
 
 In the **Zones** view, confirm the **Work** row reads:
 
-- **Block All** toward Internal, VPN, Hotspot, DMZ, and Work itself
+- **Block All** toward VPN, Hotspot, DMZ, and Work itself
 - **Allow All** toward External and Gateway
 - a **Custom** or partially-allowed state toward Internal, reflecting the two
   policies from step 4
 
+The **Internal → Work** cell should also read **Custom** rather than
+**Block All**, reflecting the port 8080 policy from step 5.
+
 Scope notes:
 
-- The allow policies are one-directional. Default-network devices still cannot
-  start new connections to the laptop; only replies to the laptop's own
-  connections come back.
+- The step 4 policies are one-directional. Apart from port 8080 from
+  `192.168.1.2`, Default-network devices still cannot start new connections to
+  the laptop; only replies to the laptop's own connections come back.
 - Nothing on UDP is permitted to Default. **If the laptop's DNS server is on
   the Default network** — a Pi-hole, AdGuard, or domain controller — name
   resolution will break. Either point the laptop at the gateway for DNS, or add
@@ -114,7 +175,7 @@ Scope notes:
 - Do not block the **Gateway** zone: that is what serves DHCP and DNS from the
   router.
 
-## 6. Verify
+## 7. Verify
 
 From the laptop, test a known Default-network device:
 
@@ -124,7 +185,18 @@ From the laptop, test a known Default-network device:
 - Another TCP port on that host should fail.
 - From a Default-network machine, try to reach the laptop — SSH, a ping, a
   shared folder. All of it should fail. This is the direction the custom zone
-  is protecting.
+  is protecting. Port 8080 is the one exception, and only from `192.168.1.2`.
+
+Then test the OpenShift path:
+
+- `curl -k https://api.home.ocplab.com:6443/healthz` should return `ok`, and
+  the same for `api.hub.ocplab.com`. If this times out, step 4's port 6443 is
+  missing.
+- `ocl home` and `ocl hub` should both complete the browser login and leave a
+  working context. A login that opens the browser, succeeds in Keycloak, and
+  then hangs waiting for the callback points at step 5 or at the laptop's own
+  `firewalld`.
+- `oc whoami` should print your username after each login.
 
 Blocked traffic is dropped, not rejected, so failures appear as timeouts rather
 than immediate errors. Give each negative test time to time out before calling
