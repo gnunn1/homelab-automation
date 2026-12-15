@@ -83,6 +83,14 @@ endpoints:
       - "[CONNECTED] == true"
       - "[STATUS] == 200"
       - "[CERTIFICATE_EXPIRATION] > 7d"
+  - name: Music Assistant
+    url: https://music-assistant.ocplab.com
+    group: Service
+    interval: 30s
+    conditions:
+      - "[CONNECTED] == true"
+      - "[STATUS] == 200"
+      - "[CERTIFICATE_EXPIRATION] > 7d"
   - name: UDR7
     url: https://unifi.ocplab.com
     group: Ubiquiti
