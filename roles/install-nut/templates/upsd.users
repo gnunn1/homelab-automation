@@ -1,0 +1,5 @@
+[admin]
+        password = {{ nut_admin_password }}
+        actions = set
+        actions = fsd
+        instcmds = all

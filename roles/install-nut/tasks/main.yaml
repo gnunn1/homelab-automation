@@ -1,0 +1,38 @@
+- name: install nut packages
+  kewlfft.aur.aur:
+    name: "nut"
+    state: present
+  become: yes
+  become_user: aur_builder
+
+- name: copy nut configuration
+  synchronize:
+    src: ./etc/nut/{{ item }}
+    dest: /etc/nut/{{ item }}
+    rsync_opts:
+    - "--chown=root:nut"
+  become: true
+  with_items:
+    - ups.conf
+
+- name: Create temporary folder
+  tempfile:
+    state: directory
+  register: temp_file_path
+  delegate_to: localhost
+
+- name: "Template nut to temp directory"
+  template:
+    src: "{{ item }}"
+    dest: "{{ temp_file_path.path }}/{{ item | basename | regex_replace('.j2$', '') }}"
+  loop: "{{ query('fileglob', '../templates/*') }}"
+  delegate_to: localhost
+
+- name: "Sync nut files to the destination"
+  synchronize:
+    src: "{{ temp_file_path.path }}/"
+    dest: "/etc/nut"
+    rsync_opts:
+    - "--chown=root:nut"
+  become: yes
+
