@@ -1,0 +1,5 @@
+- name: reload haproxy
+  ansible.builtin.systemd_service:
+    name: haproxy.service
+    state: reloaded
+  become: true

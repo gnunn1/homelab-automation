@@ -15,6 +15,7 @@
   with_items:
     - haproxy.cfg
     - crt-list.txt
+  notify: reload haproxy
 
 # HAProxy requires you either combine public and private key
 # or relies on naming convention to find key, this creates a symlink
@@ -26,13 +27,18 @@
     state: link
   become: true
   with_items:
-  - uptime.ocplab.com
   - sso.ocplab.com
   - cockpit.ocplab.com
   - jellyfin.ocplab.com
   - ocplab.com
-  - homeassistant.ocplab.com
   - music-assistant.ocplab.com
+
+# Fail the play on a bad config rather than letting the reload handler
+# silently leave haproxy running the previous configuration.
+- name: Validate haproxy configuration
+  ansible.builtin.command: haproxy -c -f /etc/haproxy/haproxy.cfg
+  become: true
+  changed_when: false
 
 - name: Start and enable haproxy service
   systemd:
